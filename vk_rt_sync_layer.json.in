@@ -1,0 +1,15 @@
+{
+    "file_format_version": "1.0.0",
+    "layer": {
+        "name": "VK_LAYER_RT_sync_fix",
+        "type": "GLOBAL",
+        "library_path": "@LIB_PATH@",
+        "api_version": "1.4.354",
+        "implementation_version": "1",
+        "description": "Scoped RT/Compute execution sync layer for RADV emulate_rt on gfx906 (Vega20)",
+        "functions": {
+            "vkGetInstanceProcAddr": "rt_sync_GetInstanceProcAddr",
+            "vkGetDeviceProcAddr": "rt_sync_GetDeviceProcAddr"
+        }
+    }
+}
