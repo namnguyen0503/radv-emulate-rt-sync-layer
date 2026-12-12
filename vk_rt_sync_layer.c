@@ -17,9 +17,16 @@ typedef int32_t  VkResult;
 #define VK_SUCCESS 0
 #define VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO 47
 #define VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO   48
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES 54
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES 1000225000
+#define VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO 1000225001
 #define VK_STRUCTURE_TYPE_MEMORY_BARRIER_2            1000314000
 #define VK_STRUCTURE_TYPE_DEPENDENCY_INFO             1000314004
 #define VK_LAYER_LINK_INFO                            0
+
+#define VK_SHADER_STAGE_COMPUTE_BIT                           0x00000020U
+#define VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT 0x00000001U
+#define VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT      0x00000002U
 
 #define VK_PIPELINE_STAGE_2_TRANSFER_BIT                      0x00001000ULL
 #define VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT               0x00000080ULL
@@ -50,6 +57,46 @@ typedef struct VkBaseInStructure {
     uint32_t sType;
     const struct VkBaseInStructure* pNext;
 } VkBaseInStructure;
+
+typedef struct VkBaseOutStructure {
+    uint32_t sType;
+    struct VkBaseOutStructure* pNext;
+} VkBaseOutStructure;
+
+typedef struct VkPhysicalDeviceSubgroupSizeControlProperties {
+    uint32_t sType;
+    void*    pNext;
+    uint32_t minSubgroupSize;
+    uint32_t maxSubgroupSize;
+    uint32_t maxComputeWorkgroupSubgroups;
+    VkFlags  requiredSubgroupSizeStages;
+} VkPhysicalDeviceSubgroupSizeControlProperties;
+
+typedef struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {
+    uint32_t    sType;
+    const void* pNext;
+    uint32_t    requiredSubgroupSize;
+} VkPipelineShaderStageRequiredSubgroupSizeCreateInfo;
+
+typedef struct VkPipelineShaderStageCreateInfo {
+    uint32_t    sType;
+    const void* pNext;
+    VkFlags     flags;
+    uint32_t    stage;
+    uint64_t    module;
+    const char* pName;
+    const void* pSpecializationInfo;
+} VkPipelineShaderStageCreateInfo;
+
+typedef struct VkComputePipelineCreateInfo {
+    uint32_t                        sType;
+    const void*                     pNext;
+    VkFlags                         flags;
+    VkPipelineShaderStageCreateInfo stage;
+    uint64_t                        layout;
+    uint64_t                        basePipelineHandle;
+    int32_t                         basePipelineIndex;
+} VkComputePipelineCreateInfo;
 
 typedef struct VkInstanceCreateInfo {
     uint32_t sType;
@@ -144,6 +191,8 @@ typedef VkResult (*PFN_vkCreateInstance)(const VkInstanceCreateInfo*, const VkAl
 typedef void     (*PFN_vkDestroyInstance)(VkInstance, const VkAllocationCallbacks*);
 typedef VkResult (*PFN_vkCreateDevice)(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice*);
 typedef void     (*PFN_vkDestroyDevice)(VkDevice, const VkAllocationCallbacks*);
+typedef void     (*PFN_vkGetPhysicalDeviceProperties2)(VkPhysicalDevice, void*);
+typedef VkResult (*PFN_vkCreateComputePipelines)(VkDevice, uint64_t, uint32_t, const VkComputePipelineCreateInfo*, const VkAllocationCallbacks*, uint64_t*);
 
 typedef void (*PFN_vkCmdPipelineBarrier)(VkCommandBuffer, VkFlags, VkFlags, VkFlags, uint32_t, const void*, uint32_t, const void*, uint32_t, const void*);
 typedef void (*PFN_vkCmdPipelineBarrier2)(VkCommandBuffer, const VkDependencyInfo*);
@@ -185,6 +234,7 @@ enum {
     SYNC_MEM        = 1 << 6,
     SYNC_STATS      = 1 << 7,
     SYNC_XFER       = 1 << 8,
+    SYNC_WAVE32     = 1 << 9,
 };
 
 static uint32_t g_sync_flags = SYNC_RT | SYNC_BVH;
@@ -209,6 +259,7 @@ static void init_config(void) {
     if (strstr(env, "mem"))        g_sync_flags |= SYNC_MEM;
     if (strstr(env, "stats"))      g_sync_flags |= SYNC_STATS;
     if (strstr(env, "xfer"))       g_sync_flags |= SYNC_XFER;
+    if (strstr(env, "wave32"))     g_sync_flags |= SYNC_WAVE32;
     if (g_sync_flags & SYNC_STATS) {
         FILE* f = fopen("/tmp/vk_rt_sync_stats.log", "a");
         if (f) {
@@ -224,12 +275,15 @@ typedef struct InstanceEntry {
     PFN_vkGetInstanceProcAddr gipa;
     PFN_vkDestroyInstance DestroyInstance;
     PFN_vkCreateDevice CreateDevice;
+    PFN_vkGetPhysicalDeviceProperties2 GetPhysicalDeviceProperties2;
+    PFN_vkGetPhysicalDeviceProperties2 GetPhysicalDeviceProperties2KHR;
 } InstanceEntry;
 
 typedef struct DeviceEntry {
     void* key;
     PFN_vkGetDeviceProcAddr gdpa;
     PFN_vkDestroyDevice DestroyDevice;
+    PFN_vkCreateComputePipelines CreateComputePipelines;
     PFN_vkCmdPipelineBarrier CmdPipelineBarrier;
     PFN_vkCmdPipelineBarrier2 CmdPipelineBarrier2;
     PFN_vkCmdDispatch CmdDispatch;
@@ -271,6 +325,7 @@ static volatile uint64_t g_cnt_bvh = 0;
 static volatile uint64_t g_cnt_dgc = 0;
 static volatile uint64_t g_cnt_rp = 0;
 static volatile uint64_t g_cnt_barriers = 0;
+static volatile uint64_t g_cnt_wave32_stripped = 0;
 
 static inline void* dispatch_key(void* obj) {
     return *(void**)obj;
@@ -593,6 +648,129 @@ static void hook_CmdClearColorImage(VkCommandBuffer cmd, uint64_t img, uint32_t 
         emit_sync(dev, cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
 }
 
+static void patch_subgroup_props(void* pProperties) {
+    if (!(g_sync_flags & SYNC_WAVE32) || !pProperties) return;
+    VkBaseOutStructure* node = (VkBaseOutStructure*)pProperties;
+    while (node) {
+        if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES ||
+            node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES) {
+            VkPhysicalDeviceSubgroupSizeControlProperties* sp =
+                (VkPhysicalDeviceSubgroupSizeControlProperties*)node;
+            if (sp->minSubgroupSize == 64 && sp->maxSubgroupSize == 64) {
+                sp->minSubgroupSize = 32;
+                sp->requiredSubgroupSizeStages |= VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+        }
+        node = node->pNext;
+    }
+}
+
+static void hook_GetPhysicalDeviceProperties2(VkPhysicalDevice gpu, void* pProperties) {
+    InstanceEntry* inst = find_instance(gpu);
+    if (inst && inst->GetPhysicalDeviceProperties2) {
+        inst->GetPhysicalDeviceProperties2(gpu, pProperties);
+        patch_subgroup_props(pProperties);
+    }
+}
+
+static void hook_GetPhysicalDeviceProperties2KHR(VkPhysicalDevice gpu, void* pProperties) {
+    InstanceEntry* inst = find_instance(gpu);
+    if (inst && inst->GetPhysicalDeviceProperties2KHR) {
+        inst->GetPhysicalDeviceProperties2KHR(gpu, pProperties);
+        patch_subgroup_props(pProperties);
+    }
+}
+
+typedef struct SavedLink {
+    VkBaseOutStructure* prev;
+    VkBaseOutStructure* removed;
+} SavedLink;
+
+static VkResult hook_CreateComputePipelines(
+    VkDevice device, uint64_t pipelineCache, uint32_t createInfoCount,
+    const VkComputePipelineCreateInfo* pCreateInfos,
+    const VkAllocationCallbacks* pAllocator, uint64_t* pPipelines) {
+    DeviceEntry* dev = find_device(device);
+    if (!(g_sync_flags & SYNC_WAVE32) || !pCreateInfos || createInfoCount == 0) {
+        return dev->CreateComputePipelines(device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+    }
+
+    int any_patched = 0;
+    for (uint32_t i = 0; i < createInfoCount; i++) {
+        const VkBaseInStructure* cur = (const VkBaseInStructure*)pCreateInfos[i].stage.pNext;
+        while (cur) {
+            if (cur->sType == VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO) {
+                const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo* req =
+                    (const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo*)cur;
+                if (req->requiredSubgroupSize < 64) {
+                    any_patched = 1;
+                    break;
+                }
+            }
+            cur = cur->pNext;
+        }
+        if (any_patched) break;
+    }
+
+    if (!any_patched) {
+        return dev->CreateComputePipelines(device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+    }
+
+    VkComputePipelineCreateInfo* copy = (VkComputePipelineCreateInfo*)malloc(sizeof(VkComputePipelineCreateInfo) * createInfoCount);
+    SavedLink* saved = (SavedLink*)calloc(createInfoCount, sizeof(SavedLink));
+    if (!copy || !saved) {
+        free(copy);
+        free(saved);
+        return dev->CreateComputePipelines(device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+    }
+    memcpy(copy, pCreateInfos, sizeof(VkComputePipelineCreateInfo) * createInfoCount);
+
+    uint32_t n_saved = 0;
+    for (uint32_t i = 0; i < createInfoCount; i++) {
+        VkBaseOutStructure* prev = NULL;
+        VkBaseOutStructure* cur = (VkBaseOutStructure*)copy[i].stage.pNext;
+        while (cur) {
+            if (cur->sType == VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO) {
+                VkPipelineShaderStageRequiredSubgroupSizeCreateInfo* req =
+                    (VkPipelineShaderStageRequiredSubgroupSizeCreateInfo*)cur;
+                if (req->requiredSubgroupSize < 64) {
+                    if (prev == NULL) {
+                        copy[i].stage.pNext = cur->pNext;
+                    } else {
+                        saved[n_saved].prev = prev;
+                        saved[n_saved].removed = cur;
+                        n_saved++;
+                        prev->pNext = cur->pNext;
+                    }
+                    copy[i].stage.flags &= ~(VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT |
+                                             VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT);
+                    uint64_t cnt = __atomic_add_fetch(&g_cnt_wave32_stripped, 1, __ATOMIC_RELAXED);
+                    if (g_sync_flags & SYNC_STATS) {
+                        FILE* f = fopen("/tmp/vk_rt_sync_stats.log", "a");
+                        if (f) {
+                            fprintf(f, "[wave32] relaxed requiredSubgroupSize=%u -> native wave64 (total=%lu)\n",
+                                    req->requiredSubgroupSize, (unsigned long)cnt);
+                            fclose(f);
+                        }
+                    }
+                    break;
+                }
+            }
+            prev = cur;
+            cur = cur->pNext;
+        }
+    }
+
+    VkResult res = dev->CreateComputePipelines(device, pipelineCache, createInfoCount, copy, pAllocator, pPipelines);
+
+    for (uint32_t j = n_saved; j > 0; j--) {
+        saved[j - 1].prev->pNext = saved[j - 1].removed;
+    }
+    free(saved);
+    free(copy);
+    return res;
+}
+
 static VkResult hook_CreateInstance(const VkInstanceCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkInstance* pInstance) {
     init_config();
     VkLayerInstanceCreateInfo* chain = (VkLayerInstanceCreateInfo*)pCreateInfo->pNext;
@@ -618,6 +796,8 @@ static VkResult hook_CreateInstance(const VkInstanceCreateInfo* pCreateInfo, con
             g_instances[i].gipa = gipa;
             g_instances[i].DestroyInstance = (PFN_vkDestroyInstance)gipa(*pInstance, "vkDestroyInstance");
             g_instances[i].CreateDevice = (PFN_vkCreateDevice)gipa(*pInstance, "vkCreateDevice");
+            g_instances[i].GetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)gipa(*pInstance, "vkGetPhysicalDeviceProperties2");
+            g_instances[i].GetPhysicalDeviceProperties2KHR = (PFN_vkGetPhysicalDeviceProperties2)gipa(*pInstance, "vkGetPhysicalDeviceProperties2KHR");
             break;
         }
     }
@@ -667,6 +847,7 @@ static VkResult hook_CreateDevice(VkPhysicalDevice gpu, const VkDeviceCreateInfo
             DeviceEntry* e = &g_devices[i];
             e->gdpa = gdpa;
             e->DestroyDevice = (PFN_vkDestroyDevice)gdpa(d, "vkDestroyDevice");
+            e->CreateComputePipelines = (PFN_vkCreateComputePipelines)gdpa(d, "vkCreateComputePipelines");
             e->CmdPipelineBarrier = (PFN_vkCmdPipelineBarrier)gdpa(d, "vkCmdPipelineBarrier");
             e->CmdPipelineBarrier2 = (PFN_vkCmdPipelineBarrier2)gdpa(d, "vkCmdPipelineBarrier2");
             if (!e->CmdPipelineBarrier2)
@@ -728,6 +909,8 @@ PFN_vkVoidFunction rt_sync_GetDeviceProcAddr(VkDevice device, const char* pName)
 
     DeviceEntry* dev = device ? find_device(device) : NULL;
     if (dev) {
+        if (strcmp(pName, "vkCreateComputePipelines") == 0 && dev->CreateComputePipelines)
+            return (PFN_vkVoidFunction)hook_CreateComputePipelines;
         if (strcmp(pName, "vkCmdDispatch") == 0 && dev->CmdDispatch)
             return (PFN_vkVoidFunction)hook_CmdDispatch;
         if (strcmp(pName, "vkCmdDispatchIndirect") == 0 && dev->CmdDispatchIndirect)
@@ -789,6 +972,8 @@ PFN_vkVoidFunction rt_sync_GetInstanceProcAddr(VkInstance instance, const char* 
     if (strcmp(pName, "vkCreateInstance") == 0)      return (PFN_vkVoidFunction)hook_CreateInstance;
     if (strcmp(pName, "vkDestroyInstance") == 0)     return (PFN_vkVoidFunction)hook_DestroyInstance;
     if (strcmp(pName, "vkCreateDevice") == 0)        return (PFN_vkVoidFunction)hook_CreateDevice;
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0)    return (PFN_vkVoidFunction)hook_GetPhysicalDeviceProperties2;
+    if (strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0) return (PFN_vkVoidFunction)hook_GetPhysicalDeviceProperties2KHR;
 
     if (!instance) return NULL;
     InstanceEntry* inst = find_instance(instance);
