@@ -88,15 +88,16 @@ exec "$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-7-x86_64/proton"
 
 1. Start with the known-good baseline:
    ```bash
-   RT_SYNC_MODE=compute,rp,pre
+   RT_SYNC_MODE=wave32
    ```
-2. **To squeeze extra FPS**, try narrowing the scope in order:
-   - `RT_SYNC_MODE=compute` (drops renderpass and pre-barriers)
-   - `RT_SYNC_MODE=rt` or `RT_SYNC_MODE=bvh` (minimal barriers if the game only hazards on BVH/TraceRays)
+   (If the game shows purple/magenta execution-hazard artifacts, add barriers such as `RT_SYNC_MODE=compute,rp,pre,wave32` or `RT_SYNC_MODE=compute,rp,pre`.)
+2. **To squeeze extra FPS**, try narrowing the barrier scope in order:
+   - `RT_SYNC_MODE=compute,wave32` (drops renderpass and pre-barriers)
+   - `RT_SYNC_MODE=rt,wave32` or `RT_SYNC_MODE=bvh,wave32` (minimal barriers if the game only hazards on BVH/TraceRays)
 3. **If artifacts persist**, try expanding to:
-   - `RT_SYNC_MODE=compute,rp,xfer,pre,mem`
+   - `RT_SYNC_MODE=compute,rp,xfer,pre,mem,wave32`
    - As a diagnostic only: test `RADV_DEBUG=syncshaders` to confirm whether an artifact is an execution hazard, or `RADV_DEBUG=fullsync` for cache coherency.
-4. **If debugging a brand-new RT title**, capture stats with `RT_SYNC_MODE=compute,rp,pre,stats` and check `/tmp/vk_rt_sync_stats.log` to see whether the game uses DXR 1.0 (`trace > 0`) or DXR 1.1 Inline RayQuery (`dispatch > 0, bvh > 0, trace = 0`).
+4. **If debugging a brand-new RT title**, capture stats with `RT_SYNC_MODE=compute,rp,pre,wave32,stats` and check `/tmp/vk_rt_sync_stats.log` to see whether the game uses DXR 1.0 (`trace > 0`), DXR 1.1 Inline RayQuery (`dispatch > 0, bvh > 0, trace = 0`), or rescued `[WaveSize(32)]` compute pipelines.
 
 ---
 

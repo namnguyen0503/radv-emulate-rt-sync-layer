@@ -19,7 +19,7 @@ test_vk_layer: test_vk_layer.c
 	$(CC) $(CFLAGS) $< -o $@ -ldl
 
 test: all test_vk_layer
-	VK_LAYER_PATH="$(CUR_DIR)" VK_INSTANCE_LAYERS=VK_LAYER_RT_sync_fix RT_SYNC_MODE="compute,rp,pre" ./test_vk_layer
+	VK_ADD_LAYER_PATH="$(CUR_DIR)" VK_INSTANCE_LAYERS=VK_LAYER_RT_sync_fix RT_SYNC_MODE="compute,rp,pre" ./test_vk_layer
 
 install: libvk_rt_sync_layer.so vk_rt_sync_layer.json.in
 	mkdir -p "$(LIB_DIR)" "$(MANIFEST_DIR)"
